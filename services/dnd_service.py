@@ -11,7 +11,7 @@ def roll_hp(hit_die: int, con_mod: int) -> int:
     """Бросок здоровья персонажа"""
     return hit_die + con_mod
 
-def generate_character(user_id: int, name: str) -> CharacterModel:
+def generate_character(user_id: str, name: str) -> CharacterModel:
     """Генерация персонажа"""
     race = random.choice(RACES)
     cls = random.choice(list(CLASSES.keys()))
@@ -316,4 +316,4 @@ def process_player_action(state: GameStateModel, action: str) -> GameStateModel:
             last_action_description=f"Действие '{action}' не обработано (Ollama отключен).",
             ignore_action=True
         )
-        return apply_state_changes(state, changes) 
+        return apply_state_changes(state, changes)

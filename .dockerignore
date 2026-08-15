@@ -1,0 +1,9 @@
+.git
+.github
+.env
+__pycache__/
+*.py[cod]
+.pytest_cache/
+dnd.db*
+data/
+tests/

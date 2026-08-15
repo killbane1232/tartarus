@@ -1,6 +1,9 @@
 # Tartarus
 
-Telegram бот для игры в DnD с использованием Ollama для генерации контента.
+DnD-бот для сети Huginn с использованием Ollama для генерации контента. Tartarus
+получает события и отправляет ответы через отдельный сервис
+[Huginn Bot API](https://github.com/killbane1232/huginn-bot-api); Telegram больше
+не используется.
 
 ## Флаг завершения приключения
 
@@ -96,21 +99,39 @@ class StateChange(BaseModel):
 
 ## Установка и запуск
 
-1. Установите зависимости:
+1. Запустите `huginn_bot_api` и задайте ему `BOT_API_TOKEN` и
+   `HUGINN_USERNAME`.
+
+2. Установите зависимости Tartarus:
 ```bash
 pip install -r requirements.txt
 ```
 
-2. Настройте Ollama (опционально):
+3. Настройте окружение:
 ```bash
-# Установите Ollama и запустите модель
+cp .env.example .env
+export BOT_API_URL=http://localhost:8081
+export BOT_API_TOKEN='тот же токен, что у huginn_bot_api'
+export OLLAMA_URL=http://localhost:11434/api/chat
+export OLLAMA_MODEL=gpt-oss:20b
+export DND_DB_PATH=data/dnd.db
+```
+
+Переменные из `.env` автоматически не загружаются: перед локальным запуском
+экспортируйте их в shell или передайте через Docker/Compose.
+
+4. Настройте Ollama (опционально):
+```bash
 ollama pull gpt-oss:20b
 ```
 
-3. Запустите бота:
+5. Запустите бота:
 ```bash
 python main.py
 ```
+
+Для Docker передайте как минимум `BOT_API_URL` и `BOT_API_TOKEN`, а каталог
+`/app/data` подключите как постоянный volume.
 
 ## Команды бота
 
@@ -123,7 +144,7 @@ python main.py
 ## Структура проекта
 
 ```
-dnd_bot/
+tartarus/
 ├── config/          # Конфигурация
 ├── database/        # Работа с БД
 ├── handlers/        # Обработчики сообщений
@@ -159,12 +180,13 @@ dnd_bot/
 ### 🔧 **Технические особенности:**
 - Модульная архитектура
 - Сохранение состояния в SQLite
-- Прямое взаимодействие с Telegram API
+- Long polling событий через Huginn Bot API
+- Ответы в личные и групповые Huginn-чаты
 - Подробное логирование
 
 ## Технологии
 
-- **requests** - HTTP запросы к Telegram API
+- **requests** - HTTP-запросы к Huginn Bot API и Ollama
 - **Pydantic** - Валидация данных и сериализация
 - **SQLite** - База данных для сохранения состояния игры
 - **Ollama** - Локальная LLM для генерации игрового контента
@@ -299,4 +321,4 @@ changes = StateChange(
 - **Блокировка выходов**: Враги могут блокировать выходы во время боя
 - **Урон при бегстве**: Попытки сбежать из боя наносят урон игроку
 - **Разблокировка**: Выходы разблокируются после победы над всеми врагами
-- **Тактический выбор**: Игрок должен решить - сражаться или рисковать побегом 
+- **Тактический выбор**: Игрок должен решить - сражаться или рисковать побегом

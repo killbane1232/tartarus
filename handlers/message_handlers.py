@@ -39,11 +39,11 @@ def get_adventure_info(state):
         info += f"🎭 {state.story_context}\n\n"
     return info
 
-def handle_start_command(chat_id: int, telegram_client) -> str:
+def handle_start_command(chat_id: str) -> str:
     """Обработчик команды /start"""
     return "🎲 Привет! Я DnD бот.\n\nКоманды:\n/new [описание приключения] — начать новую игру\n/character [имя] — создать персонажа\n/status — показать статус\n/story — история приключения\n\nПросто пишите действия на русском языке!"
 
-def handle_new_game_command(chat_id: int, adventure_prompt: str, telegram_client) -> str:
+def handle_new_game_command(chat_id: str, adventure_prompt: str) -> str:
     """Обработчик команды /new"""
     dungeon = generate_dungeon(adventure_prompt)
     if dungeon:
@@ -55,7 +55,7 @@ def handle_new_game_command(chat_id: int, adventure_prompt: str, telegram_client
     else:
         return "❌ Ошибка генерации подземелья."
 
-def handle_character_command(chat_id: int, text: str, telegram_client) -> str:
+def handle_character_command(chat_id: str, text: str) -> str:
     """Обработчик команды /character"""
     parts = text.split(maxsplit=1)
     name = parts[1] if len(parts) > 1 else "Герой"
@@ -71,7 +71,7 @@ def handle_character_command(chat_id: int, text: str, telegram_client) -> str:
     else:
         return "❌ Сначала начните игру: /new"
 
-def handle_status_command(chat_id: int, telegram_client) -> str:
+def handle_status_command(chat_id: str) -> str:
     """Обработчик команды /status"""
     state = load_state(chat_id)
     if state:
@@ -92,7 +92,7 @@ def handle_status_command(chat_id: int, telegram_client) -> str:
     else:
         return "❌ Сначала начните игру: /new"
 
-def handle_story_command(chat_id: int, telegram_client) -> str:
+def handle_story_command(chat_id: str) -> str:
     """Обработчик команды /story"""
     state = load_state(chat_id)
     if state:
@@ -122,7 +122,7 @@ def handle_story_command(chat_id: int, telegram_client) -> str:
     else:
         return "❌ Сначала начните игру: /new"
 
-def handle_player_action(chat_id: int, text: str, telegram_client) -> str:
+def handle_player_action(chat_id: str, text: str) -> str:
     """Обработчик действий игрока"""
     state = load_state(chat_id)
     if not state:
@@ -156,28 +156,27 @@ def handle_player_action(chat_id: int, text: str, telegram_client) -> str:
     else:
         return "❌ Ошибка обработки действия."
 
-def process_message(update: dict, telegram_client) -> str:
+def process_message(message: dict) -> str:
     """Основной обработчик сообщений"""
-    message = update.get("message", {})
-    chat_id = message.get("chat", {}).get("id")
+    chat_id = message.get("chat_id")
     text = message.get("text", "")
     
-    if not chat_id or not text:
+    if not isinstance(chat_id, str) or not chat_id or not isinstance(text, str) or not text:
         return ""
     
     # Обработка команд
     if text.startswith("/start"):
-        return handle_start_command(chat_id, telegram_client)
+        return handle_start_command(chat_id)
     elif text.startswith("/new"):
         if len(text) < 5 or text[5:].strip() == "":
-            return handle_new_game_command(chat_id, None, telegram_client)
+            return handle_new_game_command(chat_id, None)
         else:
-            return handle_new_game_command(chat_id, text[5:].strip(), telegram_client)
+            return handle_new_game_command(chat_id, text[5:].strip())
     elif text.startswith("/character"):
-        return handle_character_command(chat_id, text, telegram_client)
+        return handle_character_command(chat_id, text)
     elif text.startswith("/status"):
-        return handle_status_command(chat_id, telegram_client)
+        return handle_status_command(chat_id)
     elif text.startswith("/story"):
-        return handle_story_command(chat_id, telegram_client)
+        return handle_story_command(chat_id)
     else:
-        return handle_player_action(chat_id, text, telegram_client) 
+        return handle_player_action(chat_id, text)

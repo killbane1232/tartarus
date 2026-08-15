@@ -15,10 +15,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy project files
 COPY . /app
 
-# Declare config as a volume
-VOLUME ["/app/config"]
+ENV DND_DB_PATH=/app/data/dnd.db
+VOLUME ["/app/data"]
 
 # Default command
 CMD ["python", "main.py"]
-
 
