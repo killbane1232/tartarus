@@ -99,8 +99,70 @@ class StateChange(BaseModel):
 
 ## Установка и запуск
 
+### Docker Compose
+
+`docker-compose.yml` запускает Tartarus и Huginn Bot API. Ollama и Muninn
+должны быть запущены отдельно. Образ Bot API берётся из
+`ghcr.io/killbane1232/huginn-bot-api:latest`; переменная `BOT_API_IMAGE`
+позволяет выбрать другой образ или тег.
+
+1. Создайте файл настроек:
+```bash
+cp .env.example .env
+```
+
+2. В `.env` задайте общий `BOT_API_TOKEN`, имя бота `HUGINN_USERNAME`,
+   адрес Muninn `MUNINN_ADDR`, адрес Ollama `OLLAMA_URL` и модель
+   `OLLAMA_MODEL`. Например:
+```dotenv
+BOT_API_URL=http://huginn-bot-api:8081
+BOT_API_TOKEN=replace-with-a-long-random-token
+HUGINN_USERNAME=tartarus
+MUNINN_ADDR=https://muninn.evil-bread.ru
+OLLAMA_URL=http://host.docker.internal:11434/api/chat
+OLLAMA_MODEL=gpt-oss:20b
+```
+
+Tartarus подключается к `http://huginn-bot-api:8081` по внутренней сети Compose
+с заголовком `Authorization: Bearer <BOT_API_TOKEN>`. При старте он получает
+идентичность через `GET /api/v1/me`, затем читает события через long polling
+`GET /api/v1/updates` и отправляет ответы через `POST /api/v1/messages`.
+Сам Bot API подключает ядро Huginn к Muninn по `MUNINN_ADDR`.
+
+`host.docker.internal` указывает на хост Docker. Если Ollama или Muninn работают
+на другом сервере, укажите его доступный из контейнера адрес. `OLLAMA_URL`
+должен включать `/api/chat`. Выбранную модель заранее загрузите на сервере Ollama:
+```bash
+ollama pull gpt-oss:20b
+```
+
+Ollama должна слушать интерфейс, доступный контейнеру. Для сервера на хосте
+при необходимости задайте `OLLAMA_HOST=0.0.0.0:11434` в окружении Ollama и
+перезапустите её; способы настройки для разных ОС описаны в
+[документации Ollama](https://docs.ollama.com/faq#how-do-i-configure-ollama-server).
+
+3. Соберите и запустите бота из каталога `tartarus`:
+```bash
+docker compose up -d --build
+docker compose logs -f tartarus
+```
+
+Compose автоматически читает `.env`. Для смены модели измените `OLLAMA_MODEL`
+в `.env` и выполните `docker compose up -d` либо переопределите её в shell:
+```bash
+OLLAMA_MODEL=llama3.2:3b docker compose up -d
+```
+Эта модель тоже должна быть заранее загружена на сервере Ollama.
+
+SQLite сохраняется в volume `tartarus-data`, подключённом к `/app/data`.
+При изменении `DND_DB_PATH` оставляйте БД внутри `/app/data`
+(`data/dnd.db` из `.env.example` также указывает в этот каталог).
+Ключи, идентичность и история Huginn Bot API сохраняются отдельно в `bot-data`.
+
+### Локальный запуск
+
 1. Запустите `huginn_bot_api` и задайте ему `BOT_API_TOKEN` и
-   `HUGINN_USERNAME`.
+   `HUGINN_USERNAME`, а также адрес сервера в `MUNINN_ADDR`.
 
 2. Установите зависимости Tartarus:
 ```bash

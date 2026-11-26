@@ -1,0 +1,40 @@
+services:
+  huginn-bot-api:
+    image: ${BOT_API_IMAGE:-ghcr.io/killbane1232/huginn-bot-api:latest}
+    restart: unless-stopped
+    environment:
+      BOT_API_TOKEN: ${BOT_API_TOKEN:?set BOT_API_TOKEN in .env}
+      HUGINN_USERNAME: ${HUGINN_USERNAME:?set HUGINN_USERNAME in .env}
+      MUNINN_ADDR: ${MUNINN_ADDR:?set MUNINN_ADDR in .env}
+      HUGINN_CHUNK_TTL: ${HUGINN_CHUNK_TTL:-1w}
+      HUGINN_TURN_ADDR: ${HUGINN_TURN_ADDR:-}
+      HUGINN_TURN_USER: ${HUGINN_TURN_USER:-}
+      HUGINN_TURN_PASS: ${HUGINN_TURN_PASS:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - bot-data:/app/data
+
+  tartarus:
+    build: .
+    restart: unless-stopped
+    init: true
+    environment:
+      BOT_API_URL: ${BOT_API_URL:-http://huginn-bot-api:8081}
+      BOT_API_TOKEN: ${BOT_API_TOKEN:?set BOT_API_TOKEN in .env}
+      BOT_API_POLL_TIMEOUT: ${BOT_API_POLL_TIMEOUT:-25}
+      BOT_API_REQUEST_TIMEOUT: ${BOT_API_REQUEST_TIMEOUT:-10}
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434/api/chat}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-gpt-oss:20b}
+      USE_OLLAMA: "${USE_OLLAMA:-true}"
+      DND_DB_PATH: ${DND_DB_PATH:-/app/data/dnd.db}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - tartarus-data:/app/data
+    depends_on:
+      - huginn-bot-api
+
+volumes:
+  bot-data:
+  tartarus-data:
