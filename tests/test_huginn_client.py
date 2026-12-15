@@ -49,7 +49,7 @@ class HuginnBotAPIClientTest(unittest.TestCase):
         self.assertEqual(kwargs["timeout"], 29)
 
     def test_send_message_uses_huginn_payload(self):
-        session = FakeSession([FakeResponse({"status": "ok"})])
+        session = FakeSession([FakeResponse({"status": "ok", "message_id": "answer"})])
         client = HuginnBotAPIClient("http://bot-api", "secret", session=session)
 
         client.send_message("alice:key", "hello")

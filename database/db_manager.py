@@ -1,6 +1,12 @@
+import json
 import sqlite3
+import threading
+import uuid
+from contextlib import closing
+from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from config.settings import DND_DB_PATH
 
@@ -8,38 +14,183 @@ if TYPE_CHECKING:
     from models import GameStateModel
 
 
+@dataclass
+class Game:
+    """Снимок партии. Изменения попадут в SQLite только вместе с ответом."""
+
+    chat_id: str
+    state_json: Optional[str] = None
+    pending_reset: Optional[dict] = None
+
+    def load(self) -> Optional["GameStateModel"]:
+        if self.state_json is None:
+            return None
+        from models import GameStateModel
+
+        return GameStateModel.parse_raw(self.state_json)
+
+    def save(self, state: "GameStateModel"):
+        self.state_json = state.json(ensure_ascii=False)
+        self.pending_reset = None
+
+
+@dataclass(frozen=True)
+class Turn:
+    chat_id: str
+    msg_id: str
+    reply: str
+    send_key: str
+    delivery: str = "pending"
+    reply_id: Optional[str] = None
+
+
 def init_db():
-    """Инициализация базы данных"""
+    """Инициализация базы и обновление существующих сохранений без перезаписи."""
     database_path = Path(DND_DB_PATH)
     database_path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(database_path) as conn:
+    with closing(sqlite3.connect(database_path)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS game_state (
                 user_id TEXT PRIMARY KEY,
-                state_json TEXT
+                state_json TEXT,
+                pending_reset TEXT
             )
             """
         )
-
-
-def save_state(user_id: str, state: "GameStateModel"):
-    """Сохранение состояния игры пользователя"""
-    with sqlite3.connect(DND_DB_PATH) as conn:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(game_state)")}
+        if "pending_reset" not in columns:
+            conn.execute("ALTER TABLE game_state ADD COLUMN pending_reset TEXT")
         conn.execute(
-            "REPLACE INTO game_state (user_id, state_json) VALUES (?, ?)",
-            (user_id, state.json(ensure_ascii=False)),
+            """
+            CREATE TABLE IF NOT EXISTS game_turns (
+                chat_id TEXT NOT NULL,
+                msg_id TEXT NOT NULL,
+                reply TEXT NOT NULL,
+                send_key TEXT UNIQUE NOT NULL,
+                delivery TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (delivery IN ('pending', 'failed', 'sent', 'read')),
+                reply_id TEXT,
+                PRIMARY KEY (chat_id, msg_id)
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS pending_turns ON game_turns(delivery) "
+            "WHERE delivery != 'read'"
         )
 
 
-def load_state(user_id: str) -> Optional["GameStateModel"]:
-    """Загрузка состояния игры пользователя"""
-    from models import GameStateModel
+def _store(conn, game):
+    conn.execute(
+        """
+        INSERT INTO game_state (user_id, state_json, pending_reset) VALUES (?, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET
+            state_json=excluded.state_json, pending_reset=excluded.pending_reset
+        """,
+        (game.chat_id, game.state_json,
+         json.dumps(game.pending_reset) if game.pending_reset else None),
+    )
 
-    with sqlite3.connect(DND_DB_PATH) as conn:
-        row = conn.execute(
-            "SELECT state_json FROM game_state WHERE user_id = ?", (user_id,)
-        ).fetchone()
-    if row:
-        return GameStateModel.parse_raw(row[0])
-    return None
+
+def save_state(user_id: str, state: "GameStateModel"):
+    """Сохранение состояния вне обработки входящего сообщения."""
+    game = Game(user_id)
+    game.save(state)
+    with closing(sqlite3.connect(DND_DB_PATH)) as conn, conn:
+        _store(conn, game)
+
+
+def _snapshot(conn, chat_id: str) -> Game:
+    row = conn.execute(
+        "SELECT state_json, pending_reset FROM game_state WHERE user_id = ?", (chat_id,)
+    ).fetchone()
+    if not row:
+        return Game(chat_id)
+    return Game(chat_id, row[0], json.loads(row[1]) if row[1] else None)
+
+
+def load_state(user_id: str) -> Optional["GameStateModel"]:
+    with closing(sqlite3.connect(DND_DB_PATH)) as conn:
+        return _snapshot(conn, user_id).load()
+
+
+def _find_turn(conn, chat_id: str, msg_id: str) -> Optional[Turn]:
+    row = conn.execute(
+        "SELECT reply, send_key, delivery, reply_id FROM game_turns "
+        "WHERE chat_id = ? AND msg_id = ?", (chat_id, msg_id),
+    ).fetchone()
+    return Turn(chat_id, msg_id, *row) if row else None
+
+
+# Один рабочий поток обрабатывает события. Блокировка также защищает от
+# одновременных повторов при прямых вызовах обработчика из нескольких потоков.
+_turn_lock = threading.Lock()
+
+
+def prepare_turn(
+    chat_id: str, msg_id: str, render: Callable[[Game], str]
+) -> Optional[Turn]:
+    """Сохранить ответ и партию атомарно или вернуть результат прежнего хода."""
+    with _turn_lock, closing(sqlite3.connect(DND_DB_PATH)) as conn:
+        for _ in range(3):
+            previous = _find_turn(conn, chat_id, msg_id)
+            if previous:
+                return previous
+
+            # Долгая генерация в Ollama не держит транзакцию SQLite.
+            original = _snapshot(conn, chat_id)
+            game = deepcopy(original)
+            reply = render(game)
+            if not reply:
+                return None
+
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                previous = _find_turn(conn, chat_id, msg_id)
+                if previous:
+                    return previous
+                if _snapshot(conn, chat_id) != original:
+                    # Другой процесс изменил партию, пока готовился ответ.
+                    continue
+                if game != original:
+                    _store(conn, game)
+                turn = Turn(chat_id, msg_id, reply, uuid.uuid4().hex)
+                # Прямые вызовы игрового слоя без события не требуют доставки.
+                if msg_id:
+                    conn.execute(
+                        "INSERT INTO game_turns (chat_id, msg_id, reply, send_key) "
+                        "VALUES (?, ?, ?, ?)", (chat_id, msg_id, reply, turn.send_key),
+                    )
+                return turn
+    raise RuntimeError("Партия изменилась во время подготовки хода")
+
+
+def record_delivery(turn: Turn, delivery: str, reply_id: Optional[str] = None):
+    """Фиксировать этапы отправки, не откатывая уже принятый ответ."""
+    with closing(sqlite3.connect(DND_DB_PATH)) as conn, conn:
+        conn.execute(
+            """
+            UPDATE game_turns SET delivery=?, reply_id=COALESCE(reply_id, ?)
+            WHERE chat_id=? AND msg_id=? AND delivery != 'read'
+              AND (delivery != 'sent' OR ? = 'read')
+            """,
+            (delivery, reply_id, turn.chat_id, turn.msg_id, delivery),
+        )
+
+
+def pending_turns():
+    """Восстанавливать неотправленные ответы по порядку, без открытой транзакции."""
+    last = 0
+    with closing(sqlite3.connect(DND_DB_PATH)) as conn:
+        while True:
+            batch = conn.execute(
+                "SELECT rowid, chat_id, msg_id, reply, send_key, delivery, reply_id "
+                "FROM game_turns WHERE delivery != 'read' AND rowid > ? "
+                "ORDER BY rowid LIMIT 32", (last,),
+            ).fetchall()
+            if not batch:
+                return
+            for last, *row in batch:
+                yield Turn(*row)
