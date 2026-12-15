@@ -118,3 +118,91 @@ class TurnsTest(IsolatedGame):
         self.assertEqual(calls, ["Игрок", "Новое сохранение"])
         self.assertIn("Новое сохранение", reply)
         self.assertEqual(db.load_state("chat").player.hp, 4)
+
+
+class ResetTest(IsolatedGame):
+    def setUp(self):
+        super().setUp()
+        db.save_state("chat", state())
+
+    def request_reset(self):
+        reply = self.message("/new Замок")
+        self.assertIn("/cancel", reply)
+        return next(line for line in reply.splitlines() if line.startswith("/confirm "))
+
+    def test_exact_command_and_bot_name(self):
+        with (
+            patch.object(handlers, "generate_dungeon", return_value=state("Новый")) as gen,
+            patch.object(handlers, "process_player_action") as action,
+        ):
+            self.assertIn("Неизвестная", self.message("/news"))
+            for command in ["/new@other test", "/new@", "/new@bot@other"]:
+                self.assertEqual(handlers.process_message({
+                    "chat_id": "chat", "text": command,
+                }, "bot"), "")
+            self.assertIn("/confirm ", handlers.process_message({
+                "chat_id": "chat", "text": "/new@bot",
+            }, "bot"))
+            gen.assert_not_called()
+            action.assert_not_called()
+            self.assertEqual(db.load_state("chat"), state())
+            self.assertIn("Новый", self.message("/new", chat="empty"))
+            gen.assert_called_once_with(None)
+
+    def test_confirmation_is_bound_to_sender_chat_and_request_across_restart(self):
+        with patch.object(handlers, "generate_dungeon", return_value=state("Новый")) as gen:
+            confirm = self.request_reset()
+            db.init_db()
+            self.assertEqual(self.request_reset(), confirm)
+            self.message(confirm, "other-chat", chat="other")
+            self.message(confirm, "other-user", actor="alice:other")
+            self.message("/cancel", "wrong-user", actor="alice:other")
+            self.message(confirm + "1", "wrong-code")
+            gen.assert_not_called()
+            self.assertEqual(db.load_state("chat"), state())
+            reply = self.message(confirm, "yes")
+            self.assertIn("Новый", reply)
+            self.assertEqual(self.message(confirm, "yes"), reply)
+            self.message(confirm, "stale")
+            self.assertEqual(db.load_state("chat"), state("Новый"))
+            gen.assert_called_once_with("Замок")
+
+    def test_cancel_expiry_and_character_change_invalidate_code(self):
+        with patch.object(handlers, "generate_dungeon") as gen:
+            confirm = self.request_reset()
+            self.assertIn("отменена", self.message("/cancel", "cancel"))
+            self.message(confirm, "stale")
+            with patch.object(handlers.time, "time", return_value=1):
+                expired = self.message("/new", "next").splitlines()[1]
+            with patch.object(handlers.time, "time", return_value=601):
+                self.message(expired, "expired")
+            self.assertEqual(db.load_state("chat"), state())
+            changed = self.message("/new", "last").splitlines()[1]
+            self.message("/character Аня", "character")
+            self.message(changed, "late")
+            gen.assert_not_called()
+            self.assertEqual(db.load_state("chat").player.name, "Аня")
+
+    def test_invalid_map_never_replaces_playable_save(self):
+        missing_start, bad_exit, disconnected, empty = [state("Новый") for _ in range(4)]
+        missing_start.player.location = "Room3"
+        door = bad_exit.dungeon.rooms["Room1"].exits["door"]
+        door.is_hidden = True
+        door.target_room = "Room3"
+        disconnected.dungeon.rooms["Room1"].exits.clear()
+        empty.dungeon.rooms.clear()
+        for i, invalid in enumerate([missing_start, bad_exit, disconnected, empty, None]):
+            with self.subTest(case=i), patch.object(handlers, "generate_dungeon", return_value=invalid):
+                cmd = self.message("/new", f"new-{i}").splitlines()[1]
+                self.assertIn("Ошибка", self.message(cmd, f"confirm-{i}"))
+                self.assertEqual(db.load_state("chat"), state())
+                self.assertIn("Зал", self.message("/status", f"check-{i}"))
+
+    def test_render_failure_does_not_consume_confirmation_or_replace_save(self):
+        confirm = self.request_reset()
+        with patch.object(handlers, "generate_dungeon", return_value=state("Новый")):
+            with patch.object(handlers, "get_room_description", side_effect=ValueError):
+                with self.assertRaises(ValueError):
+                    self.message(confirm, "yes")
+            self.assertEqual(db.load_state("chat"), state())
+            self.assertIn("Новый", self.message(confirm, "yes"))
