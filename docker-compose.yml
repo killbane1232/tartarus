@@ -7,13 +7,12 @@ services:
       HUGINN_USERNAME: ${HUGINN_USERNAME:?set HUGINN_USERNAME in .env}
       MUNINN_ADDR: ${MUNINN_ADDR:?set MUNINN_ADDR in .env}
       HUGINN_CHUNK_TTL: ${HUGINN_CHUNK_TTL:-1w}
-      HUGINN_TURN_ADDR: ${HUGINN_TURN_ADDR:-}
-      HUGINN_TURN_USER: ${HUGINN_TURN_USER:-}
-      HUGINN_TURN_PASS: ${HUGINN_TURN_PASS:-}
+      HUGINN_RNS_CONFIG: /app/data/rns/config
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - bot-data:/app/data
+      - ./rns:/app/data/rns
 
   tartarus:
     build: .

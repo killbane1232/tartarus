@@ -109,6 +109,8 @@ class StateChange(BaseModel):
 1. Создайте файл настроек:
 ```bash
 cp .env.example .env
+mkdir -p rns
+cp rns-tcp.config rns/config
 ```
 
 2. В `.env` задайте общий `BOT_API_TOKEN`, имя бота `HUGINN_USERNAME`,
@@ -118,7 +120,7 @@ cp .env.example .env
 BOT_API_URL=http://huginn-bot-api:8081
 BOT_API_TOKEN=replace-with-a-long-random-token
 HUGINN_USERNAME=tartarus
-MUNINN_ADDR=https://muninn.evil-bread.ru
+MUNINN_ADDR='rns://<32-hex-destination>'
 OLLAMA_URL=http://host.docker.internal:11434/api/chat
 OLLAMA_MODEL=gpt-oss:20b
 ```
@@ -127,7 +129,11 @@ Tartarus подключается к `http://huginn-bot-api:8081` по внут�
 с заголовком `Authorization: Bearer <BOT_API_TOKEN>`. При старте он получает
 идентичность через `GET /api/v1/me`, затем читает события через long polling
 `GET /api/v1/updates` и отправляет ответы через `POST /api/v1/messages`.
-Сам Bot API подключает ядро Huginn к Muninn по `MUNINN_ADDR`.
+Ядро Bot API связывается с Muninn и пирами только по RNS. Для `MUNINN_ADDR`
+скопируйте из журнала запуска Muninn адрес `rns://` с 32 шестнадцатеричными
+цифрами. В файле `rns/config` проверьте `target_host` и `target_port` доступного
+TCP-узла Reticulum. Compose монтирует каталог `./rns` в `/app/data/rns`.
+Выделите боту отдельный каталог с правом записи и сохраняйте его при обновлениях.
 
 `host.docker.internal` указывает на хост Docker. Если Ollama или Muninn работают
 на другом сервере, укажите его доступный из контейнера адрес. `OLLAMA_URL`
@@ -147,6 +153,23 @@ docker compose up -d --build
 docker compose logs -f tartarus
 ```
 
+4. В Huginn добавьте бота по полному ключу `login:signature` и отправьте
+   `/start`. В новой сети RNS поиск по имени работает среди известных
+   контактов. Чтобы узнать ключ бота, запросите `peer_key` из `/me` в
+   отдельном терминале, не открывая порт Bot API наружу.
+
+```bash
+docker compose exec -T tartarus python - <<'PY'
+from os import environ
+from services.huginn_client import HuginnBotAPIClient
+
+client = HuginnBotAPIClient(environ["BOT_API_URL"], environ["BOT_API_TOKEN"])
+print(client.get_me()["peer_key"])
+PY
+```
+
+Для этой команды нужен образ Bot API с полем `peer_key` в `/me`.
+
 Compose автоматически читает `.env`. Для смены модели измените `OLLAMA_MODEL`
 в `.env` и выполните `docker compose up -d` либо переопределите её в shell:
 ```bash
@@ -162,7 +185,9 @@ SQLite сохраняется в volume `tartarus-data`, подключённо�
 ### Локальный запуск
 
 1. Запустите `huginn_bot_api` и задайте ему `BOT_API_TOKEN` и
-   `HUGINN_USERNAME`, а также адрес сервера в `MUNINN_ADDR`.
+   `HUGINN_USERNAME`, адрес назначения `rns://…` в `MUNINN_ADDR` и путь к файлу
+   интерфейсов Reticulum в `HUGINN_RNS_CONFIG`. Для запуска вне Docker замените
+   `host.docker.internal` на адрес доступного узла.
 
 2. Установите зависимости Tartarus:
 ```bash
