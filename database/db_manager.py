@@ -81,6 +81,93 @@ def init_db():
             "WHERE delivery != 'read'"
         )
 
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS game_inbox (
+                owner TEXT NOT NULL,
+                chat_id TEXT NOT NULL,
+                msg_id TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                retry_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(owner, chat_id, msg_id)
+            )
+            """
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS game_owner ("
+            "slot INTEGER PRIMARY KEY CHECK(slot=1), peer_key TEXT NOT NULL)"
+        )
+
+
+def bind_owner(owner: str):
+    """Проверить владельца до восстановления ответов и приёма новых ходов."""
+    login, _, signing_key = owner.rpartition(":") if isinstance(owner, str) else ("", "", "")
+    if not login.strip() or not signing_key.strip():
+        raise ValueError("Bot API did not return a valid peer_key")
+    with closing(sqlite3.connect(DND_DB_PATH)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT peer_key FROM game_owner WHERE slot=1").fetchone()
+        if row is None:
+            # В прежней схеме нет ключа бота. Привязка при первом запуске.
+            conn.execute("INSERT INTO game_owner(slot,peer_key) VALUES(1,?)", (owner,))
+        elif row[0] != owner:
+            if row[0].rpartition(":")[2] != signing_key:
+                raise RuntimeError("Game database belongs to another bot. Check DND_DB_PATH.")
+            # Смена логина с сохранением ключа подписи сохраняет и очередь.
+            conn.execute("UPDATE game_inbox SET owner=? WHERE owner=?", (owner, row[0]))
+            conn.execute("UPDATE game_owner SET peer_key=? WHERE slot=1", (owner,))
+
+
+def inbox_count(owner: str) -> int:
+    with closing(sqlite3.connect(DND_DB_PATH)) as conn:
+        return conn.execute(
+            "SELECT count(*) FROM game_inbox WHERE owner=?", (owner,)
+        ).fetchone()[0]
+
+
+def enqueue_message(owner: str, message: dict):
+    # Не сохраняем в очереди вложения и служебные поля события.
+    payload = {key: message[key] for key in ("chat_id", "msg_id", "text", "from", "author_key")
+               if key in message}
+    with closing(sqlite3.connect(DND_DB_PATH)) as conn, conn:
+        conn.execute(
+            "INSERT INTO game_inbox(owner, chat_id, msg_id, payload) VALUES(?,?,?,?) "
+            "ON CONFLICT(owner, chat_id, msg_id) DO NOTHING",
+            (owner, message["chat_id"], message["msg_id"], json.dumps(payload, ensure_ascii=False)),
+        )
+
+
+def next_message(owner: str) -> Optional[dict]:
+    # Ожидание повтора не должно менять порядок ходов в одной партии.
+    with closing(sqlite3.connect(DND_DB_PATH)) as conn:
+        row = conn.execute(
+            """
+            SELECT payload FROM game_inbox AS i
+            WHERE owner=? AND retry_at<=CAST(strftime('%s','now') AS INTEGER)
+              AND NOT EXISTS (
+                 SELECT 1 FROM game_inbox AS earlier
+                 WHERE earlier.owner=i.owner AND earlier.chat_id=i.chat_id
+                   AND earlier.rowid<i.rowid
+              )
+            ORDER BY i.rowid LIMIT 1
+            """, (owner,),
+        ).fetchone()
+        return json.loads(row[0]) if row else None
+
+
+def finish_message(owner: str, message: dict, *, retry: bool = False):
+    # Между записью хода и удалением события процесс может прерваться.
+    # При повторе prepare_turn найдёт сохранённый ответ по chat_id и msg_id.
+    action = (
+        "UPDATE game_inbox SET retry_at=CAST(strftime('%s','now') AS INTEGER)+30"
+        if retry else "DELETE FROM game_inbox"
+    )
+    with closing(sqlite3.connect(DND_DB_PATH)) as conn, conn:
+        conn.execute(
+            action + " WHERE owner=? AND chat_id=? AND msg_id=?",
+            (owner, message["chat_id"], message["msg_id"]),
+        )
+
 
 def _store(conn, game):
     conn.execute(

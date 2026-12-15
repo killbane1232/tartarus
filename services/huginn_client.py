@@ -86,12 +86,15 @@ class HuginnBotAPIClient:
         return self._request("GET", "/api/v1/me", timeout=self.request_timeout)
 
     def get_update(self, timeout: int = 25) -> Optional[Dict[str, Any]]:
+        return self.poll_update(timeout)[0]
+
+    def poll_update(self, timeout: int, consumer: Optional[str] = None):
         if timeout < 0 or timeout > 30:
             raise ValueError("BOT_API_POLL_TIMEOUT must be between 0 and 30")
         result = self._request(
             "GET",
             "/api/v1/updates",
-            params={"timeout": timeout},
+            params={"timeout": timeout, **({"consumer": consumer} if consumer else {})},
             timeout=timeout + self.request_timeout,
         )
         if not isinstance(result, dict):
@@ -99,7 +102,22 @@ class HuginnBotAPIClient:
         event = result.get("event")
         if event is not None and not isinstance(event, dict):
             raise HuginnBotAPIError("Huginn Bot API returned an invalid event")
-        return event
+        # Старый Bot API не поддерживает именованные подписки и не даёт cursor.
+        update_id = result.get("update_id")
+        if consumer and ("cursor" in result or update_id is not None) and event is not None:
+            if type(update_id) is not int or update_id <= 0:
+                raise HuginnBotAPIError("Missing or invalid update_id")
+            return event, update_id
+        return event, None
+
+    def ack_update(self, consumer: str, update_id: int):
+        result = self._request(
+            "POST", "/api/v1/updates/ack",
+            json={"consumer": consumer, "update_id": update_id},
+            timeout=self.request_timeout,
+        )
+        if not isinstance(result, dict) or result.get("status") != "ok":
+            raise HuginnBotAPIError("Unconfirmed update acknowledgement")
 
     def send_message(
         self, chat_id: str, text: str, idempotency_key: Optional[str] = None
