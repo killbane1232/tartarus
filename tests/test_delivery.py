@@ -1,4 +1,3 @@
-import queue
 import sqlite3
 from contextlib import closing
 from unittest.mock import patch
@@ -90,10 +89,9 @@ class DeliveryTest(IsolatedGame):
         self.assertEqual(self.saved(), ("failed", "answer"))
         db.init_db()
         retry = self.client({"status": "ok", "message": {"msg_id": "answer"}}, read)
-        events = queue.Queue()
-        events.put(self.event)
-        events.put(None)
-        main.event_worker(events, retry, "tartarus")
+        db.enqueue_message("bot", self.event["data"])
+        main.resume_replies(retry)
+        self.assertTrue(main.process_next(retry, "tartarus", "bot"))
         send, mark = retry.session.calls
         self.assertEqual(send[1], "http://bot-api/api/v1/messages/retry")
         self.assertEqual(send[2]["json"], {"message_id": "answer"})

@@ -1,5 +1,6 @@
 import logging
-import queue
+import signal
+import sqlite3
 import threading
 import time
 from typing import Any, Dict, Optional
@@ -27,6 +28,8 @@ logging.basicConfig(
 # Получаем логгер для main модуля
 logger = logging.getLogger(__name__)
 event_queue_size = 256
+subscription = "tartarus"
+shutdown_timeout = 5.0
 
 
 def handle_message(game: db.Game, message: Dict[str, Any], bot_username: str) -> str:
@@ -112,34 +115,101 @@ def deliver_reply(turn: db.Turn, client: HuginnBotAPIClient) -> bool:
     return True
 
 
-def resume_replies(client: HuginnBotAPIClient):
+def resume_replies(client: HuginnBotAPIClient, stop=None):
     for turn in db.pending_turns():
+        if stop is not None and stop.is_set():
+            break
         try:
             deliver_reply(turn, client)
         except Exception:
             logger.exception("Ошибка восстановления отправки ответа")
 
 
-def event_worker(
-    events: "queue.Queue[Optional[Dict[str, Any]]]",
-    client: HuginnBotAPIClient,
-    bot_username: str,
-):
-    """Последовательно обрабатывает сообщения, не останавливая long polling."""
+def receive_update(client, bot_username, owner):
+    event, update_id = client.poll_update(BOT_API_POLL_TIMEOUT, subscription)
+    message = incoming_message(event, bot_username) if event else None
+    if message:
+        msg_id = message.get("msg_id")
+        if isinstance(msg_id, str) and msg_id.strip():
+            db.enqueue_message(owner, message)
+        else:
+            logger.warning("Сообщение без msg_id пропущено")
+    # При ошибке SQLite управление сюда не дойдёт. До подтверждения сервер
+    # повторит событие, уникальный ключ исключает дубль в локальной очереди.
+    if update_id is not None:
+        client.ack_update(subscription, update_id)
+
+
+def poll_events(client, bot_username, owner, stop, ready):
+    while not stop.is_set():
+        try:
+            if db.inbox_count(owner) >= event_queue_size:
+                stop.wait(0.25)
+                continue
+            receive_update(client, bot_username, owner)
+            ready.set()
+        except (HuginnBotAPIError, sqlite3.Error):
+            logger.exception("Не удалось получить или сохранить событие")
+            stop.wait(5)
+
+
+def process_next(client, bot_username, owner):
+    message = db.next_message(owner)
+    if message is None:
+        return False
     try:
-        resume_replies(client)
+        process_event({"type": "message", "data": message}, client, bot_username)
+    except Exception:
+        logger.exception("Ошибка обработки сообщения, ход сохранён для повтора")
+        db.finish_message(owner, message, retry=True)
+    else:
+        # Ответ уже в game_turns, даже если его отправка требует повтора.
+        db.finish_message(owner, message)
+    return True
+
+
+def event_worker(client, bot_username, owner, stop, ready):
+    try:
+        resume_replies(client, stop)
     except Exception:
         logger.exception("Не удалось прочитать очередь ответов из SQLite")
-    while True:
-        event = events.get()
+    while not stop.is_set():
+        ready.clear()
         try:
-            if event is None:
-                return
-            process_event(event, client, bot_username)
-        except Exception:
-            logger.exception("Ошибка обработки сообщения")
-        finally:
-            events.task_done()
+            if process_next(client, bot_username, owner):
+                continue
+        except sqlite3.Error:
+            logger.exception("Ошибка чтения очереди ходов")
+            stop.wait(1)
+        ready.wait(1)
+
+
+def run_workers(polling, messaging, username, owner, stop, timeout=shutdown_timeout):
+    ready = threading.Event()
+    workers = [
+        threading.Thread(
+            target=fn, args=(client, username, owner, stop, ready),
+            name=name, daemon=True,
+        )
+        for fn, client, name in (
+            (event_worker, messaging, "tartarus-message-worker"),
+            (poll_events, polling, "tartarus-polling"),
+        )
+    ]
+    for worker in workers:
+        worker.start()
+    try:
+        while not stop.wait(0.5):
+            if not all(worker.is_alive() for worker in workers):
+                raise RuntimeError("Остановился рабочий поток Tartarus")
+    finally:
+        stop.set()
+        ready.set()
+        deadline = time.monotonic() + timeout
+        for worker in workers:
+            worker.join(max(0, deadline - time.monotonic()))
+        if any(worker.is_alive() for worker in workers):
+            logger.info("Время ожидания истекло. Очередь сохранена до перезапуска.")
 
 
 def main():
@@ -161,34 +231,19 @@ def main():
     if not isinstance(bot_username, str) or not bot_username:
         raise RuntimeError("Huginn Bot API did not return the bot username")
 
+    owner = me.get("peer_key")
+    db.bind_owner(owner)
     logger.info("Tartarus запущен как Huginn-пользователь %s", bot_username)
     logger.info("Ожидание сообщений...")
 
-    events: "queue.Queue[Optional[Dict[str, Any]]]" = queue.Queue(event_queue_size)
-    worker = threading.Thread(
-        target=event_worker,
-        args=(events, messaging_client, bot_username),
-        name="tartarus-message-worker",
-        daemon=True,
-    )
-    worker.start()
+    stop = threading.Event()
 
-    try:
-        while True:
-            try:
-                event = polling_client.get_update(BOT_API_POLL_TIMEOUT)
-                if event and incoming_message(event, bot_username) is not None:
-                    events.put(event)
-            except HuginnBotAPIError:
-                logger.exception("Ошибка long polling Huginn Bot API")
-                time.sleep(5)
-    except KeyboardInterrupt:
-        logger.info("Бот остановлен.")
-    finally:
-        try:
-            events.put_nowait(None)
-        except queue.Full:
-            pass
+    def request_shutdown(signum, frame):
+        stop.set()
+
+    signal.signal(signal.SIGTERM, request_shutdown)
+    signal.signal(signal.SIGINT, request_shutdown)
+    run_workers(polling_client, messaging_client, bot_username, owner, stop)
 
 
 if __name__ == "__main__":
