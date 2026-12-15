@@ -10,7 +10,13 @@ from config.settings import (
     BOT_API_TOKEN,
     BOT_API_URL,
 )
-from services.huginn_client import HuginnBotAPIClient, HuginnBotAPIError
+from database import db_manager as db
+from services.huginn_client import (
+    HuginnBotAPIClient,
+    HuginnBotAPIError,
+    HuginnSendError,
+    validate_send_receipt,
+)
 
 # Настройка логирования
 logging.basicConfig(
@@ -23,12 +29,12 @@ logger = logging.getLogger(__name__)
 event_queue_size = 256
 
 
-def handle_message(message: Dict[str, Any]) -> str:
+def handle_message(game: db.Game, message: Dict[str, Any], bot_username: str) -> str:
     # Импорт игрового слоя отложен до обработки сообщения: служебные события и
     # проверка транспорта не должны зависеть от инициализации Ollama/Pydantic.
-    from handlers.message_handlers import process_message
+    from handlers.message_handlers import render_message
 
-    return process_message(message)
+    return render_message(game, message, bot_username)
 
 
 def incoming_message(
@@ -67,20 +73,51 @@ def process_event(
     if message is None:
         return False
 
-    response = handle_message(message)
-    if not response:
+    msg_id = message.get("msg_id")
+    if not isinstance(msg_id, str) or not msg_id.strip():
+        logger.warning("Сообщение без msg_id пропущено")
         return False
 
-    client.send_message(message["chat_id"], response)
-    message_id = message.get("msg_id")
-    if isinstance(message_id, str) and message_id:
+    turn = db.prepare_turn(
+        message["chat_id"], msg_id, lambda game: handle_message(game, message, bot_username)
+    )
+    return deliver_reply(turn, client) if turn else False
+
+
+def deliver_reply(turn: db.Turn, client: HuginnBotAPIClient) -> bool:
+    """Продолжить с последнего подтверждённого этапа без нового хода."""
+    if turn.delivery == "read":
+        return True
+    if turn.delivery != "sent":
         try:
-            client.mark_read(message_id)
+            if turn.reply_id:
+                receipt = client.retry_message(turn.reply_id)
+            else:
+                receipt = client.send_message(
+                    turn.chat_id, turn.reply, idempotency_key=turn.send_key
+                )
+            reply_id = validate_send_receipt(receipt, turn.reply_id)
         except HuginnBotAPIError as error:
-            # Ответ уже принят Bot API. Ошибка необязательной read-квитанции не
-            # должна останавливать обработку следующих сообщений.
-            logger.warning("Не удалось отметить сообщение прочитанным: %s", error)
+            failed_id = error.message_id if isinstance(error, HuginnSendError) else None
+            db.record_delivery(turn, "failed", failed_id)
+            logger.warning("Ответ не подтверждён Bot API: %s", error)
+            return False
+        db.record_delivery(turn, "sent", reply_id)
+    try:
+        client.mark_read(turn.msg_id)
+    except HuginnBotAPIError as error:
+        logger.warning("Не удалось отметить сообщение прочитанным: %s", error)
+    else:
+        db.record_delivery(turn, "read")
     return True
+
+
+def resume_replies(client: HuginnBotAPIClient):
+    for turn in db.pending_turns():
+        try:
+            deliver_reply(turn, client)
+        except Exception:
+            logger.exception("Ошибка восстановления отправки ответа")
 
 
 def event_worker(
@@ -89,6 +126,10 @@ def event_worker(
     bot_username: str,
 ):
     """Последовательно обрабатывает сообщения, не останавливая long polling."""
+    try:
+        resume_replies(client)
+    except Exception:
+        logger.exception("Не удалось прочитать очередь ответов из SQLite")
     while True:
         event = events.get()
         try:
@@ -103,9 +144,7 @@ def event_worker(
 
 def main():
     """Основная функция запуска бота"""
-    from database.db_manager import init_db
-
-    init_db()
+    db.init_db()
 
     polling_client = HuginnBotAPIClient(
         BOT_API_URL,

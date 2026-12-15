@@ -11,6 +11,38 @@ class HuginnBotAPIError(RuntimeError):
     """Ошибка обращения к Huginn Bot API."""
 
 
+class HuginnSendError(HuginnBotAPIError):
+    """Bot API сохранил ошибку, повтор возможен по ID сообщения."""
+
+    def __init__(self, message_id: Optional[str]):
+        self.message_id = message_id
+        super().__init__("Huginn Bot API did not queue the reply")
+
+
+def validate_send_receipt(receipt: Any, expected_id: Optional[str] = None) -> str:
+    """v1 подтверждает локальную запись даже при отказе в постановке в очередь."""
+    if not isinstance(receipt, dict):
+        raise HuginnBotAPIError("Invalid send receipt")
+    message = receipt.get("message", {})
+    if not isinstance(message, dict):
+        raise HuginnBotAPIError("Invalid message in send receipt")
+    message_id = receipt.get("message_id", message.get("msg_id"))
+    if message_id is not None and (
+        not isinstance(message_id, str)
+        or not message_id.strip()
+        or message.get("msg_id", message_id) != message_id
+        or (expected_id and message_id != expected_id)
+    ):
+        raise HuginnBotAPIError("Invalid reply ID")
+    if (receipt.get("queued") is False or receipt.get("send_error")
+            or message.get("send_error")):
+        raise HuginnSendError(message_id)
+    if (receipt.get("status") != "ok" or not message_id or receipt.get("error")
+            or receipt.get("queued", True) is not True):
+        raise HuginnBotAPIError("Unconfirmed send receipt")
+    return message_id
+
+
 class HuginnBotAPIClient:
     def __init__(
         self,
@@ -69,18 +101,36 @@ class HuginnBotAPIClient:
             raise HuginnBotAPIError("Huginn Bot API returned an invalid event")
         return event
 
-    def send_message(self, chat_id: str, text: str) -> Dict[str, Any]:
-        return self._request(
+    def send_message(
+        self, chat_id: str, text: str, idempotency_key: Optional[str] = None
+    ) -> Dict[str, Any]:
+        receipt = self._request(
             "POST",
             "/api/v1/messages",
             json={"chat_id": chat_id, "text": text},
+            headers={"Idempotency-Key": idempotency_key} if idempotency_key else {},
             timeout=self.request_timeout,
         )
+        validate_send_receipt(receipt)
+        return receipt
+
+    def retry_message(self, message_id: str) -> Dict[str, Any]:
+        receipt = self._request(
+            "POST",
+            "/api/v1/messages/retry",
+            json={"message_id": message_id},
+            timeout=self.request_timeout,
+        )
+        validate_send_receipt(receipt, message_id)
+        return receipt
 
     def mark_read(self, message_id: str) -> Dict[str, Any]:
-        return self._request(
+        receipt = self._request(
             "POST",
             "/api/v1/messages/read",
             json={"message_id": message_id},
             timeout=self.request_timeout,
         )
+        if not isinstance(receipt, dict) or receipt.get("status") != "ok":
+            raise HuginnBotAPIError("Unconfirmed read receipt")
+        return receipt

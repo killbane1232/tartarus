@@ -165,3 +165,32 @@ def prepare_turn(
                     )
                 return turn
     raise RuntimeError("Партия изменилась во время подготовки хода")
+
+
+def record_delivery(turn: Turn, delivery: str, reply_id: Optional[str] = None):
+    """Фиксировать этапы отправки, не откатывая уже принятый ответ."""
+    with closing(sqlite3.connect(DND_DB_PATH)) as conn, conn:
+        conn.execute(
+            """
+            UPDATE game_turns SET delivery=?, reply_id=COALESCE(reply_id, ?)
+            WHERE chat_id=? AND msg_id=? AND delivery != 'read'
+              AND (delivery != 'sent' OR ? = 'read')
+            """,
+            (delivery, reply_id, turn.chat_id, turn.msg_id, delivery),
+        )
+
+
+def pending_turns():
+    """Восстанавливать неотправленные ответы по порядку, без открытой транзакции."""
+    last = 0
+    with closing(sqlite3.connect(DND_DB_PATH)) as conn:
+        while True:
+            batch = conn.execute(
+                "SELECT rowid, chat_id, msg_id, reply, send_key, delivery, reply_id "
+                "FROM game_turns WHERE delivery != 'read' AND rowid > ? "
+                "ORDER BY rowid LIMIT 32", (last,),
+            ).fetchall()
+            if not batch:
+                return
+            for last, *row in batch:
+                yield Turn(*row)
