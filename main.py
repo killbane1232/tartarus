@@ -34,7 +34,7 @@ shutdown_timeout = 5.0
 
 def handle_message(game: db.Game, message: Dict[str, Any], bot_username: str) -> str:
     # Импорт игрового слоя отложен до обработки сообщения: служебные события и
-    # проверка транспорта не должны зависеть от инициализации Ollama/Pydantic.
+    # проверка транспорта не должны зависеть от инициализации LLM/Pydantic.
     from handlers.message_handlers import render_message
 
     return render_message(game, message, bot_username)

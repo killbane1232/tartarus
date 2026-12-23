@@ -1,7 +1,7 @@
 # Tartarus
 
-DnD-бот для сети Huginn с использованием Ollama для генерации контента. Tartarus
-получает события и отправляет ответы через отдельный сервис
+DnD-бот для сети Huginn с генерацией контента через Ollama или любой
+OpenAI-совместимый API. Tartarus получает события и отправляет ответы через отдельный сервис
 [Huginn Bot API](https://github.com/killbane1232/huginn-bot-api); Telegram больше
 не используется.
 
@@ -26,7 +26,7 @@ class GameStateModel(BaseModel):
    - Побеждает финального босса
    - Выполняет ключевую миссию
 
-#### Логика в промпте для Ollama
+#### Логика в промпте для LLM
 AI-ведущий автоматически устанавливает флаг при следующих условиях:
 - `hp <= 0` → `is_adventure_completed = true`
 - Достижение основной цели приключения → `is_adventure_completed = true`
@@ -53,7 +53,7 @@ AI-ведущий автоматически устанавливает флаг
 ### Техническая реализация
 
 #### В `dnd_service.py`:
-- Промпт для Ollama возвращает только изменения состояния (`StateChange`)
+- Промпт для LLM возвращает только изменения состояния (`StateChange`)
 - Функция `apply_state_changes()` применяет изменения к состоянию игры
 - AI автоматически определяет момент завершения и устанавливает флаг
 - Безопасное применение изменений с проверкой валидности
@@ -61,7 +61,9 @@ AI-ведущий автоматически устанавливает флаг
 #### В `message_handlers.py`:
 - Проверка флага после каждого действия
 - Разные сообщения для победы и поражения
-- Блокировка дальнейших действий при завершении
+- После завершения ответ сообщает об окончании приключения, но действия не
+  блокируются: они продолжают отправляться в LLM и менять сохранение.
+  Флаг влияет только на текст ответа
 
 #### Модель изменений состояния:
 ```python
@@ -88,21 +90,20 @@ class StateChange(BaseModel):
 
 ### Настройка условий завершения
 
-Для изменения условий завершения отредактируйте промпт в `process_player_action()`:
+Для изменения условий завершения отредактируйте промпт в `process_player_action()`.
+Правила завершения — пункты 5–6 блока «ВАЖНЫЕ ПРАВИЛА» системного промпта:
 
 ```python
-ПРАВИЛА ЗАВЕРШЕНИЯ ПРИКЛЮЧЕНИЯ:
-9. Если игрок достиг основной цели приключения - установи is_adventure_completed = true.
-10. Если игрок умирает (hp <= 0) - установи is_adventure_completed = true.
-11. При завершении приключения добавь в last_action_description эпичное описание финала.
+5. Если игрок умирает (hp <= 0), установи is_adventure_completed = true.
+6. Если игрок достигает конечной цели приключения, установи is_adventure_completed = true.
 ```
 
 ## Установка и запуск
 
 ### Docker Compose
 
-`docker-compose.yml` запускает Tartarus и Huginn Bot API. Ollama и Muninn
-должны быть запущены отдельно. Образ Bot API берётся из
+`docker-compose.yml` запускает Tartarus и Huginn Bot API. LLM-сервер (Ollama
+или OpenAI-совместимый API) и Muninn должны быть запущены отдельно. Образ Bot API берётся из
 `ghcr.io/killbane1232/huginn-bot-api:latest`; переменная `BOT_API_IMAGE`
 позволяет выбрать другой образ или тег.
 
@@ -114,13 +115,14 @@ cp rns-tcp.config rns/config
 ```
 
 2. В `.env` задайте общий `BOT_API_TOKEN`, имя бота `HUGINN_USERNAME`,
-   адрес Muninn `MUNINN_ADDR`, адрес Ollama `OLLAMA_URL` и модель
-   `OLLAMA_MODEL`. Например:
+   адрес Muninn `MUNINN_ADDR`, провайдера `LLM_PROVIDER` и параметры модели.
+   Например, для Ollama:
 ```dotenv
 BOT_API_URL=http://huginn-bot-api:8081
 BOT_API_TOKEN=replace-with-a-long-random-token
 HUGINN_USERNAME=tartarus
 MUNINN_ADDR='rns://<32-hex-destination>'
+LLM_PROVIDER=ollama
 OLLAMA_URL=http://host.docker.internal:11434/api/chat
 OLLAMA_MODEL=gpt-oss:20b
 ```
@@ -135,7 +137,7 @@ Tartarus подключается к `http://huginn-bot-api:8081` по внут�
 TCP-узла Reticulum. Compose монтирует каталог `./rns` в `/app/data/rns`.
 Выделите боту отдельный каталог с правом записи и сохраняйте его при обновлениях.
 
-`host.docker.internal` указывает на хост Docker. Если Ollama или Muninn работают
+`host.docker.internal` указывает на хост Docker. Если LLM-сервер или Muninn работают
 на другом сервере, укажите его доступный из контейнера адрес. `OLLAMA_URL`
 должен включать `/api/chat`. Выбранную модель заранее загрузите на сервере Ollama:
 ```bash
@@ -146,6 +148,20 @@ Ollama должна слушать интерфейс, доступный кон
 при необходимости задайте `OLLAMA_HOST=0.0.0.0:11434` в окружении Ollama и
 перезапустите её; способы настройки для разных ОС описаны в
 [документации Ollama](https://docs.ollama.com/faq#how-do-i-configure-ollama-server).
+
+Для OpenAI-совместимого API вместо Ollama задайте в `.env`:
+
+```dotenv
+LLM_PROVIDER=openai
+OPENAI_API_URL=https://api.openai.com/v1/chat/completions
+OPENAI_API_KEY=sk-...
+OPENAI_MODEL=gpt-4o-mini
+```
+
+Работает с api.openai.com, OpenRouter, LM Studio, vLLM, llama.cpp server и
+другими серверами на том же протоколе. Для локальных серверов без авторизации
+оставьте `OPENAI_API_KEY` пустым и укажите адрес вида
+`http://host.docker.internal:1234/v1/chat/completions`.
 
 3. Соберите и запустите бота из каталога `tartarus`:
 ```bash
@@ -171,11 +187,13 @@ PY
 Для этой команды нужен образ Bot API с полем `peer_key` в `/me`.
 
 Compose автоматически читает `.env`. Для смены модели измените `OLLAMA_MODEL`
+или `OPENAI_MODEL` (в зависимости от `LLM_PROVIDER`)
 в `.env` и выполните `docker compose up -d` либо переопределите её в shell:
 ```bash
 OLLAMA_MODEL=llama3.2:3b docker compose up -d
 ```
-Эта модель тоже должна быть заранее загружена на сервере Ollama.
+Выбранная модель должна быть заранее загружена на сервере Ollama или доступна
+на сервере OpenAI-совместимого API.
 
 SQLite сохраняется в volume `tartarus-data`, подключённом к `/app/data`.
 При изменении `DND_DB_PATH` оставляйте БД внутри `/app/data`
@@ -211,7 +229,7 @@ SQLite сохраняется в volume `tartarus-data`, подключённо�
 отдельную базу игры для каждого бота.
 
 Если отправка не подтверждена, при повторе события или перезапуске бот
-продолжает доставку без нового обращения к Ollama. После таймаута повторяется
+продолжает доставку без нового обращения к LLM. После таймаута повторяется
 исходный запрос с прежним `Idempotency-Key`. Если Bot API сохранил ошибку
 отправки, бот вызывает `/api/v1/messages/retry` с ID сохранённого ответа.
 Для безопасных повторов нужен Bot API с поддержкой этих методов и сохранённым
@@ -240,18 +258,54 @@ pip install -r requirements.txt
 cp .env.example .env
 export BOT_API_URL=http://localhost:8081
 export BOT_API_TOKEN='тот же токен, что у huginn_bot_api'
+export LLM_PROVIDER=ollama
 export OLLAMA_URL=http://localhost:11434/api/chat
 export OLLAMA_MODEL=gpt-oss:20b
 export DND_DB_PATH=data/dnd.db
 ```
 
+Для OpenAI-совместимого API вместо трёх строк с `OLLAMA_*` экспортируйте:
+```bash
+export LLM_PROVIDER=openai
+export OPENAI_API_URL=https://api.openai.com/v1/chat/completions
+export OPENAI_API_KEY=sk-...
+export OPENAI_MODEL=gpt-4o-mini
+```
+
 Переменные из `.env` автоматически не загружаются: перед локальным запуском
 экспортируйте их в shell или передайте через Docker/Compose.
 
-4. Настройте Ollama (опционально):
+Переменные окружения Tartarus (дефолты из `config/settings.py`):
+
+| Переменная | Дефолт | Назначение |
+|---|---|---|
+| `BOT_API_URL` | `http://localhost:8081` | Адрес Huginn Bot API |
+| `BOT_API_TOKEN` | пустой | Токен авторизации Bot API |
+| `BOT_API_POLL_TIMEOUT` | `25` | Таймаут long polling в секундах, допустимы значения 0–30; вне диапазона опрос завершается ошибкой |
+| `BOT_API_REQUEST_TIMEOUT` | `10` | Базовый таймаут всех запросов к Bot API в секундах; к long polling прибавляется к `BOT_API_POLL_TIMEOUT` |
+| `USE_LLM` | `true` | Общий выключатель генерации; `false` отключает LLM: генерация подземелья всегда возвращает ошибку и игра не запускается, поэтому оставьте `true`. Перекрывает устаревший `USE_OLLAMA` |
+| `LLM_PROVIDER` | `ollama` | Провайдер генерации: `ollama` или `openai` (любой OpenAI-совместимый API) |
+| `OLLAMA_URL` | `http://localhost:11434/api/chat` | Адрес Ollama с эндпоинтом `/api/chat` |
+| `OLLAMA_MODEL` | `gpt-oss:20b` | Модель генерации для Ollama |
+| `OPENAI_API_URL` | `https://api.openai.com/v1/chat/completions` | Адрес OpenAI-совместимого API с эндпоинтом `/chat/completions` |
+| `OPENAI_API_KEY` | пустой | Ключ авторизации; для локальных серверов без auth оставьте пустым |
+| `OPENAI_MODEL` | `gpt-4o-mini` | Модель генерации для OpenAI-совместимого API |
+| `LLM_TIMEOUT` | `1800` | Таймаут запроса к провайдеру генерации в секундах |
+| `DND_DB_PATH` | `dnd.db` | Файл SQLite; относительный путь отсчитывается от каталога запуска |
+
+`HUGINN_CHUNK_TTL` (дефолт `1w`) — переменная Bot API: Compose передаёт её
+контейнеру `huginn-bot-api`. Это TTL сообщений и подписи: `1d`, `1w` или `1m`.
+
+4. Подготовьте LLM-сервер (обязательно). Для Ollama:
 ```bash
 ollama pull gpt-oss:20b
 ```
+
+Для OpenAI-совместимого API запустите локальный сервер (LM Studio, vLLM,
+llama.cpp server и т.п.) или используйте облачный API, например api.openai.com.
+
+Без работающего LLM-сервера бот не сможет создать подземелье и обработать ход:
+`USE_LLM=true` (по умолчанию) делает провайдера обязательной зависимостью.
 
 5. Запустите бота:
 ```bash
@@ -271,6 +325,11 @@ python main.py
 - `/status` - показать статус игры
 - `/story` - история приключения
 
+Справочный текст `/start` перечисляет только четыре команды: `/new`,
+`/character`, `/status` и `/story`. `/confirm` и `/cancel` тоже работают,
+но не входят в справку: бот показывает их, когда просит подтвердить замену
+сохранения.
+
 Если в чате уже есть игра, бот пришлёт одноразовый код. В течение 10 минут
 подтвердить замену или отменить её может автор запроса в том же чате. Новый
 запрос, ход или смена персонажа аннулируют код. Бот проверяет стартовую
@@ -287,6 +346,17 @@ tartarus/
 ├── services/        # Бизнес-логика
 └── main.py         # Точка входа
 ```
+
+## Тесты
+
+```bash
+pip install -r requirements.txt
+python -m unittest discover -s tests
+```
+
+Шесть файлов тестов на 33 тест-функции: база данных, доставка ответов,
+клиент Huginn Bot API, постоянный inbox, точка входа и обработка ходов
+(включая `/confirm` и `/cancel`).
 
 ## Возможности
 
@@ -307,10 +377,10 @@ tartarus/
 - История приключения через команду `/story`
 
 ### 🤖 **AI интеграция:**
-- Генерация подземелий с помощью Ollama
+- Генерация подземелий через Ollama или OpenAI-совместимый API
 - Обработка действий игрока через AI
 - Настраиваемые промпты для лучших результатов
-- Fallback на подземелье по умолчанию при ошибках AI
+- Понятные ошибки при недоступности LLM: игра не запускается, сохранение не меняется
 
 ### 🔧 **Технические особенности:**
 - Модульная архитектура
@@ -321,10 +391,10 @@ tartarus/
 
 ## Технологии
 
-- **requests** - HTTP-запросы к Huginn Bot API и Ollama
+- **requests** - HTTP-запросы к Huginn Bot API и LLM-провайдеру
 - **Pydantic** - Валидация данных и сериализация
 - **SQLite** - База данных для сохранения состояния игры
-- **Ollama** - Локальная LLM для генерации игрового контента
+- **Ollama / OpenAI-совместимый API** - LLM для генерации игрового контента
 
 ## Примеры действий
 

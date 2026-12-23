@@ -66,8 +66,8 @@ class TurnsTest(IsolatedGame):
     def test_duplicate_turn_across_threads_and_restart(self):
         db.save_state("chat", state())
         with (
-            patch.object(dnd_service, "USE_OLLAMA", True),
-            patch.object(dnd_service, "ollama_with_validation",
+            patch.object(dnd_service, "USE_LLM", True),
+            patch.object(dnd_service, "llm_with_validation",
                          return_value=StateChange(player_hp_change=-1)) as llm,
             ThreadPoolExecutor(max_workers=4) as pool,
         ):

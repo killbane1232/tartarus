@@ -25,11 +25,11 @@ class DeliveryTest(IsolatedGame):
             "type": "message",
             "data": {"from": "alice", "chat_id": "chat", "msg_id": "turn", "text": "Бегу"},
         }
-        enabled = patch.object(dnd_service, "USE_OLLAMA", True)
+        enabled = patch.object(dnd_service, "USE_LLM", True)
         enabled.start()
         self.addCleanup(enabled.stop)
         model = patch.object(
-            dnd_service, "ollama_with_validation", return_value=StateChange(player_hp_change=-1)
+            dnd_service, "llm_with_validation", return_value=StateChange(player_hp_change=-1)
         )
         self.llm = model.start()
         self.addCleanup(model.stop)

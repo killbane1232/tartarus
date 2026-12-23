@@ -1,8 +1,8 @@
 import random
 import logging
 from models import CharacterModel, GameStateModel, RoomModel, DungeonModel, StateChange, ExitModel
-from services.ollama_service import ollama_with_validation
-from config.settings import RACES, CLASSES, USE_OLLAMA
+from services.llm_service import llm_with_validation
+from config.settings import RACES, CLASSES, USE_LLM
 
 # Настройка логгера
 logger = logging.getLogger(__name__)
@@ -31,7 +31,7 @@ def generate_character(user_id: str, name: str) -> CharacterModel:
 
 def generate_dungeon(adventure_prompt: str) -> GameStateModel:
     """Генерация подземелья"""
-    if USE_OLLAMA:
+    if USE_LLM:
         system_prompt = f"""Ты создаешь DnD приключения в формате JSON. 
 
 ПРАВИЛА:
@@ -90,16 +90,16 @@ def generate_dungeon(adventure_prompt: str) -> GameStateModel:
         logger.debug(f"[DEBUG] Длина системного промпта: {len(system_prompt)}")
         logger.debug(f"[DEBUG] Длина пользовательского промпта: {len(user_prompt)}")
         
-        result = ollama_with_validation(user_prompt, GameStateModel, system_prompt=system_prompt)
+        result = llm_with_validation(user_prompt, GameStateModel, system_prompt=system_prompt)
         
-        # Если Ollama не смог сгенерировать, используем подземелье по умолчанию
+        # Если LLM не смог сгенерировать, используем подземелье по умолчанию
         if result is None:
-            logger.warning("Ollama не смог сгенерировать подземелье, используем подземелье по умолчанию")
+            logger.warning("LLM не смог сгенерировать подземелье, используем подземелье по умолчанию")
             return None
         
         return result
     else:
-        logger.info("Используем подземелье по умолчанию (режим без Ollama)")
+        logger.info("Используем подземелье по умолчанию (режим без LLM)")
         return None
 
 def apply_state_changes(state: GameStateModel, changes: StateChange) -> GameStateModel:
@@ -219,7 +219,7 @@ def apply_state_changes(state: GameStateModel, changes: StateChange) -> GameStat
 
 def process_player_action(state: GameStateModel, action: str) -> GameStateModel:
     """Обработка действий игрока"""
-    if USE_OLLAMA:
+    if USE_LLM:
         system_prompt = """Ты ведущий DnD. Обрабатываешь действия игрока и возвращаешь только ИЗМЕНЕНИЯ состояния в JSON.
 
 ВАЖНЫЕ ПРАВИЛА:
@@ -286,11 +286,11 @@ def process_player_action(state: GameStateModel, action: str) -> GameStateModel:
         logger.debug(f"[DEBUG] Длина системного промпта: {len(system_prompt)}")
         logger.debug(f"[DEBUG] Длина пользовательского промпта: {len(user_prompt)}")
         
-        result = ollama_with_validation(user_prompt, StateChange, system_prompt=system_prompt)
+        result = llm_with_validation(user_prompt, StateChange, system_prompt=system_prompt)
         logger.debug(f"[DEBUG] Результат: {result}")
-        # Если Ollama не смог обработать действие, возвращаем исходное состояние
+        # Если LLM не смог обработать действие, возвращаем исходное состояние
         if result is None:
-            logger.warning(f"Ollama не смог обработать действие: {action}")
+            logger.warning(f"LLM не смог обработать действие: {action}")
             # Создаем простое изменение состояния для отладки
             changes = StateChange(
                 last_action_description=f"Действие '{action}' не было обработано.",
@@ -300,7 +300,7 @@ def process_player_action(state: GameStateModel, action: str) -> GameStateModel:
         
         # Проверяем, что результат является StateChange
         if not isinstance(result, StateChange):
-            logger.error(f"Ollama вернул некорректный тип данных: {type(result)}")
+            logger.error(f"LLM вернул некорректный тип данных: {type(result)}")
             changes = StateChange(
                 last_action_description=f"Ошибка обработки действия '{action}'.",
                 ignore_action=True
@@ -310,10 +310,10 @@ def process_player_action(state: GameStateModel, action: str) -> GameStateModel:
         # Применяем изменения к состоянию
         return apply_state_changes(state, result)
     else:
-        logger.info(f"Ollama отключен, действие не обработано: {action}")
+        logger.info(f"LLM отключен, действие не обработано: {action}")
         # Создаем простое изменение состояния для отладки
         changes = StateChange(
-            last_action_description=f"Действие '{action}' не обработано (Ollama отключен).",
+            last_action_description=f"Действие '{action}' не обработано (LLM отключен).",
             ignore_action=True
         )
         return apply_state_changes(state, changes)

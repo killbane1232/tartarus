@@ -23,9 +23,15 @@ services:
       BOT_API_TOKEN: ${BOT_API_TOKEN:?set BOT_API_TOKEN in .env}
       BOT_API_POLL_TIMEOUT: ${BOT_API_POLL_TIMEOUT:-25}
       BOT_API_REQUEST_TIMEOUT: ${BOT_API_REQUEST_TIMEOUT:-10}
+      USE_LLM: "${USE_LLM:-}"
+      USE_OLLAMA: "${USE_OLLAMA:-true}"
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
       OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434/api/chat}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-gpt-oss:20b}
-      USE_OLLAMA: "${USE_OLLAMA:-true}"
+      OPENAI_API_URL: ${OPENAI_API_URL:-https://api.openai.com/v1/chat/completions}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      LLM_TIMEOUT: ${LLM_TIMEOUT:-1800}
       DND_DB_PATH: ${DND_DB_PATH:-/app/data/dnd.db}
     extra_hosts:
       - "host.docker.internal:host-gateway"
