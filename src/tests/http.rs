@@ -209,6 +209,31 @@ fn legacy_events_are_supported_and_service_events_acknowledged() {
 }
 
 #[test]
+fn invitations_and_failed_sends_are_acknowledged_without_becoming_turns() {
+    let f = Fixture::new();
+    let mut invite = event();
+    invite["event"]["data"]["group_invitation"] = json!({"uid":"group","status":"pending"});
+    let mut failed = event();
+    failed["update_id"] = json!(43);
+    failed["event"]["data"]["send_error"] = json!("recipient not found");
+    let mut normal = event();
+    normal["update_id"] = json!(44);
+    normal["event"]["data"]["send_error"] = json!("");
+    let (url, requests) = server(vec![invite, ok(), failed, ok(), normal, ok()]);
+    let api = client(&url);
+    for count in [0, 0, 1] {
+        worker::receive(&api, &f.db, &me()).unwrap();
+        assert_eq!(f.db.count("bot:key").unwrap(), count);
+    }
+    assert_eq!(f.db.next("bot:key").unwrap(), Some(msg("test", "/start")));
+    let requests = requests.join().unwrap();
+    for (ack, id) in requests.iter().skip(1).step_by(2).zip(42..=44) {
+        assert!(ack.verb.starts_with("POST /api/v1/updates/ack "));
+        assert_eq!(ack.body, json!({"consumer":"tartarus","update_id":id}));
+    }
+}
+
+#[test]
 fn ignores_outgoing_invalid_or_missing_identifiers() {
     let f = Fixture::new();
     let bad: Vec<_> = [

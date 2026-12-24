@@ -68,8 +68,15 @@ impl Update {
             // Older Bot API instances deliver an event without a cursor.
             None
         };
-        let message = if event["type"] == "message" {
-            serde_json::from_value(event["data"].clone()).ok()
+        // An invitation's text is the group name. It must not become a
+        // command or a turn in the inviter's DM. Keep the update ID so
+        // skipped invitations and failed sends still advance the cursor.
+        let data = &event["data"];
+        let message = if event["type"] == "message"
+            && data["group_invitation"].is_null()
+            && !has_error(&data["send_error"])
+        {
+            serde_json::from_value(data.clone()).ok()
         } else {
             None
         };
