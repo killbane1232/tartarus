@@ -1,23 +1,14 @@
-# Base image
-FROM python:3.11-slim
+FROM rust:1-slim-bookworm AS build
+WORKDIR /build
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake perl \
+    && rm -rf /var/lib/apt/lists/*
+COPY Cargo.toml Cargo.lock ./
+COPY src/ src/
+RUN cargo build --locked --release
 
-# Prevent Python from writing .pyc files and enable unbuffered output
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
-
-# Set work directory
+FROM debian:bookworm-slim
 WORKDIR /app
-
-# Install dependencies first (better layer caching)
-COPY requirements.txt /app/
-RUN pip install --no-cache-dir -r requirements.txt
-
-# Copy project files
-COPY . /app
-
+COPY --from=build /build/target/release/tartarus /usr/local/bin/tartarus
 ENV DND_DB_PATH=/app/data/dnd.db
 VOLUME ["/app/data"]
-
-# Default command
-CMD ["python", "main.py"]
-
+CMD ["tartarus"]

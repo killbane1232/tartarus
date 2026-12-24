@@ -1,0 +1,21 @@
+name: Rust checks
+
+on:
+  pull_request:
+  push:
+    branches: [rust, main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup component add clippy rustfmt
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: docker build -t tartarus-check .
+      - run: docker run --rm tartarus-check tartarus --help
